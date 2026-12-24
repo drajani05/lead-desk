@@ -38,3 +38,27 @@ test('admin can list leads', async () => {
   assert.equal(res.body.length, 1);
   await t.close();
 });
+
+test('listing leads avoids N+1 queries', async () => {
+  const t = await startTestServer();
+  addUser(t.db, { id: 1, role: 'admin', team: 'sales' });
+  for (let i = 0; i < 15; i++) {
+    await t.request('/api/leads', {
+      method: 'POST',
+      body: { name: `Lead ${i}`, email: `l${i}@mail.example`, message: 'Hello' },
+    });
+  }
+
+  let queries = 0;
+  const origPrepare = t.db.prepare.bind(t.db);
+  t.db.prepare = (sql) => {
+    queries += 1;
+    return origPrepare(sql);
+  };
+
+  const res = await t.request('/api/leads', { userId: 1 });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.length, 15);
+  assert.ok(queries <= 2, `Expected <= 2 queries, got ${queries}`);
+  await t.close();
+});
