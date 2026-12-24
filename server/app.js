@@ -40,19 +40,37 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     }
     const leadTeam = TEAMS.includes(team) ? team : 'sales';
 
+    // If this submission_id was already processed, return the existing lead without resending email.
+    if (submission_id) {
+      const existing = db.prepare('SELECT id FROM leads WHERE submission_id = ?').get(submission_id);
+      if (existing) return res.status(200).json({ id: existing.id });
+    }
+
+    let leadId;
+    try {
+      const result = db
+        .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
+      leadId = Number(result.lastInsertRowid);
+    } catch (err) {
+      // Handle race condition if two identical requests arrive simultaneously
+      if (submission_id && String(err.message).includes('UNIQUE')) {
+        const existing = db.prepare('SELECT id FROM leads WHERE submission_id = ?').get(submission_id);
+        if (existing) return res.status(200).json({ id: existing.id });
+      }
+      throw err;
+    }
+
+    // Only send the thank-you email AFTER a brand-new lead is inserted.
     await mailer.send({
-      to: email,
+      to: email.trim(),
       subject: 'Thanks for your enquiry',
       body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
     });
 
-    const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
-
-    
-    res.status(201).json({ id: Number(result.lastInsertRowid) });
+    res.status(201).json({ id: leadId });
   });
+
 
   app.get('/api/stats', (req, res) => {
     const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
